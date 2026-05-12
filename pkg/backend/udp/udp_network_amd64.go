@@ -1,5 +1,4 @@
 //go:build !windows && !windows
-// +build !windows,!windows
 
 // Copyright 2015 flannel authors
 //
@@ -46,6 +45,7 @@ type network struct {
 	conn   *net.UDPConn
 	tunNet ip.IP4Net
 	sm     subnet.Manager
+	routes *Routes
 }
 
 func newNetwork(sm subnet.Manager, extIface *backend.ExternalInterface, port int, nw ip.IP4Net, l *lease.Lease) (*network, error) {
@@ -74,6 +74,8 @@ func newNetwork(sm subnet.Manager, extIface *backend.ExternalInterface, port int
 	if err != nil {
 		return nil, fmt.Errorf("failed to create control socket: %v", err)
 	}
+
+	n.routes = NewRoutes()
 
 	return n, nil
 }
@@ -104,7 +106,7 @@ func (n *network) Run(ctx context.Context) {
 
 	wg.Add(1)
 	go func() {
-		runCProxy(n.tun, n.conn, n.ctl2, n.tunNet.IP, n.MTU())
+		n.runCProxy(n.tun, n.conn, n.ctl2, n.tunNet.IP, n.MTU())
 		wg.Done()
 	}()
 
@@ -122,7 +124,8 @@ func (n *network) Run(ctx context.Context) {
 		evtBatch, ok := <-evts
 		if !ok {
 			log.Infof("evts chan closed")
-			stopProxy(n.ctl)
+			// TODO: use errgroup so stuff Just Ends
+
 			return
 		}
 		n.processSubnetEvents(evtBatch)
@@ -203,16 +206,14 @@ func (n *network) processSubnetEvents(batch []lease.Event) {
 		switch evt.Type {
 		case lease.EventAdded:
 			log.Info("Subnet added: ", evt.Lease.Subnet)
-
-			setRoute(n.ctl, evt.Lease.Subnet, evt.Lease.Attrs.PublicIP, n.port)
+			n.routes.Set(evt.Lease.Subnet, evt.Lease.Attrs.PublicIP, n.port)
 
 		case lease.EventRemoved:
 			log.Info("Subnet removed: ", evt.Lease.Subnet)
-
-			removeRoute(n.ctl, evt.Lease.Subnet)
-
+			n.routes.Del(evt.Lease.Subnet)
 		default:
 			log.Error("Internal error: unknown event type: ", int(evt.Type))
 		}
 	}
+
 }
